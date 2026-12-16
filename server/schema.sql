@@ -13,6 +13,7 @@ create table if not exists shops (
   next_device int not null default 1,
   created_at timestamptz not null default now()
 );
+alter table shops add column if not exists version bigint not null default 0; -- goes up with every change, so screens know when to reload
 create table if not exists users (
   id uuid primary key default gen_random_uuid(),
   shop_id uuid not null references shops,
@@ -27,6 +28,11 @@ create table if not exists sessions (
   shop_id uuid not null references shops,
   user_id uuid not null references users on delete cascade,
   expires_at timestamptz not null
+);
+create table if not exists login_misses (          -- slows down password guessing
+  login text primary key,
+  n int not null,
+  until timestamptz not null
 );
 create table if not exists branches (
   id uuid primary key default gen_random_uuid(),
@@ -229,6 +235,7 @@ create table if not exists till_events (            -- what each till has sent, 
 
 do $$ begin
   if not exists (select 1 from pg_roles where rolname = 'app') then create role app nologin; end if;
+  execute format('grant app to %I', current_user);  -- hosted databases do not run as a superuser
 end $$;
 grant usage on schema public to app;
 

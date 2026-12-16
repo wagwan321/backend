@@ -6,11 +6,20 @@ import { Field, Logo, onSubmit, Problem, Switch, useSave } from '../ui.tsx';
 
 export function Welcome({ onDone }: { onDone: () => void }) {
   const [mode, setMode] = useState<'in' | 'new'>('in');
-  const [demo, setDemo] = useState(false);
+  const [demo, setDemo] = useState(false), [locked, setLocked] = useState(false), [code, setCode] = useState('');
   const { busy, error, setError, save } = useSave();
   const [f, setF] = useState({ shop: '', type: 'clothing' as ShopType, branch: '', name: '', login: '', password: '', vat: false });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
-  useEffect(() => { api('GET', '/hello').then(r => setDemo(r.demo)).catch(() => {}); }, []);
+  const enter = (c: string) => save(async () => { await api('POST', '/enter', { code: c }); setLocked(false); });
+  useEffect(() => {
+    api('GET', '/hello').then(r => {
+      setDemo(r.demo); setLocked(r.locked);
+      // A link ending in #code=... carries the access code with it.
+      const given = new URLSearchParams(location.hash.slice(1)).get('code');
+      if (given) history.replaceState(null, '', location.pathname);
+      if (given && r.locked) { setCode(given); void enter(given); }
+    }).catch(() => {});
+  }, []);
   const send = () => save(async () => {
     if (mode === 'in') await api('POST', '/login', { login: f.login, password: f.password });
     else await api('POST', '/signup', f);
@@ -25,12 +34,17 @@ export function Welcome({ onDone }: { onDone: () => void }) {
         <section className="welcome-say">
           <h1>{t('Know where your money and your stock are.')}</h1>
           <p>{t('Every sale updates your stock, your cash and your profit as it happens. The till keeps selling when the internet cuts.')}</p>
-          {demo && <div className="samples">
+          {demo && !locked && <div className="samples">
             <p>{t('Look around in a sample shop')}</p>
             <div className="row">{(['electronics', 'clothing', 'minimarket'] as const).map(x => <button type="button" key={x} className="button" disabled={busy} onClick={() => sample(x)}>{t(PRESETS[x].label)}</button>)}</div>
           </div>}
         </section>
-        <form className="sheet" onSubmit={onSubmit(send)}>
+        {locked ? <form className="sheet" onSubmit={onSubmit(() => enter(code))}>
+          <h2>{t('This test version is private')}</h2>
+          <Field label={t('Access code')} hint={t('It came with the link you were sent.')}>{id => <input id={id} required autoComplete="off" autoCapitalize="none" spellCheck={false} value={code} onChange={e => setCode(e.target.value)} />}</Field>
+          <Problem text={error} />
+          <button className="button primary big" disabled={busy}>{t('Continue')}</button>
+        </form> : <form className="sheet" onSubmit={onSubmit(send)}>
           <h2>{mode === 'in' ? t('Sign in') : t('Set up your shop')}</h2>
           {mode === 'new' && <>
             <Field label={t('Shop name')}>{id => <input id={id} required value={f.shop} onChange={set('shop')} />}</Field>
@@ -48,7 +62,7 @@ export function Welcome({ onDone }: { onDone: () => void }) {
           <Problem text={error} />
           <button className="button primary big" disabled={busy}>{mode === 'in' ? t('Sign in') : t('Create my shop')}</button>
           <button type="button" className="quiet center" onClick={() => { setMode(mode === 'in' ? 'new' : 'in'); setError(null); }}>{mode === 'in' ? t('New here? Set up your shop') : t('Already have a shop? Sign in')}</button>
-        </form>
+        </form>}
       </div>
     </div>
   );

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Problem, type Db, type Tx } from './db.ts';
+import { Problem, touch, type Db, type Tx } from './db.ts';
 import type { User } from './auth.ts';
 import { alert, needBranch } from './stock.ts';
 import { closeShift, openShift, pay, recordSale, shopRules } from './sales.ts';
@@ -62,11 +62,13 @@ export async function syncTill(db: Db, user: User, b: z.infer<typeof syncInput>)
         if ((await q('select 1 from till_events where id = $1 and error is null', [e.id])).length) return;
         await apply(q, user, e, till);
         await q('insert into till_events (id, device_id, type, payload) values ($1,$2,$3,$4) on conflict (id) do update set error = null', [e.id, b.deviceId, e.type, JSON.stringify(e.payload)]);
+        await touch(q);
       });
       results.push({ id: e.id, ok: true });
     } catch (err) {
       const known = err instanceof Problem || err instanceof z.ZodError;
-      if (!known && !(err as { code?: string }).code) throw err; // the server itself is in trouble: the till keeps the sale and tries again
+      // Codes starting with 22 or 23 mean the sale itself does not fit. Anything else is the server in trouble: the till keeps the sale and tries again.
+      if (!known && !/^2[23]/.test((err as { code?: string }).code ?? '')) throw err;
       if (!known) console.error(err);
       const why = err instanceof Problem ? err.message : err instanceof z.ZodError ? `Unreadable value: ${err.issues[0].path.join('.')}` : 'The server could not record it.';
       // Keep what was sent even when it cannot be recorded, and tell the owner, so no sale ever disappears.
@@ -74,6 +76,7 @@ export async function syncTill(db: Db, user: User, b: z.infer<typeof syncInput>)
         const seen = (await q('select 1 from till_events where id = $1', [e.id])).length;
         await q('insert into till_events (id, device_id, type, payload, error) values ($1,$2,$3,$4,$5) on conflict (id) do update set error = excluded.error', [e.id, b.deviceId, e.type, JSON.stringify(e.payload ?? null), why]);
         if (!seen) await alert(q, 'till_problem', till.branchId, { type: e.type, why, user: user.name }, e.id);
+        await touch(q);
       });
       results.push({ id: e.id, ok: false, error: why });
     }

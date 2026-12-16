@@ -14,11 +14,24 @@ The till is at `/till`. Once a device is set up as a till, it keeps selling with
 
 ## Where things are
 
-- `server/` the server and its database (PostgreSQL, embedded for now). Data is kept in `~/.envision-shop/db`; set `SHOP_DATA` to move it.
+- `server/` the server and its database (PostgreSQL: built in on your computer, a hosted one online). Data is kept in `~/.envision-shop/db`; set `SHOP_DATA` to move it.
 - `web/` the office and the till.
 - `shared/` the money maths and the shop types, used by both.
 - `tests/` run with `npm test`. `npm run check` checks the types.
 
 `npm run dev` runs the web app with live reload on port 4700; run `npm run server` beside it.
 
-With `NODE_ENV=production` the sample shops are switched off and sign-in needs HTTPS.
+## Put it online (Vercel)
+
+Vercel serves the screens from `dist` and runs `api/index.ts` for everything under `/api`. It needs a PostgreSQL database, because nothing saved on Vercel itself is kept.
+
+1. In the Vercel project, open Storage, create a Neon database in Frankfurt and connect it to the project. That sets `DATABASE_URL`.
+2. Redeploy. The tables are made on the first visit.
+
+| Setting | What it does |
+|---|---|
+| `DATABASE_URL` | The PostgreSQL server to use. Without it, the built-in database is used (not on Vercel). |
+| `ACCESS_CODE` | Nobody gets past the first screen without this code. A link ending in `/#code=THE-CODE` fills it in. |
+| `SAMPLE_SHOPS` | `on` or `off`. Off by default online. Samples are shared by everyone and start fresh each day. |
+
+To run the tests against a PostgreSQL server, set `TEST_DATABASE_URL` to an empty database.

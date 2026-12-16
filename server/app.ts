@@ -1,9 +1,8 @@
 import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import { streamSSE } from 'hono/streaming';
-import { EventEmitter } from 'node:events';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { Problem, type Db, type Tx } from './db.ts';
+import { Problem, touch, type Db, type Tx } from './db.ts';
 import { endSession, hashPassword, SESSION_DAYS, signIn, signUp, startSession, userFor, type User } from './auth.ts';
 import { adjust, count, needBranch, receive, transfer } from './stock.ts';
 import { pay, refund, shopRules } from './sales.ts';
@@ -13,13 +12,12 @@ import { dashboard } from './dashboard.ts';
 import { FEATURES, SHOP_TYPES } from '../shared/presets.ts';
 import { cents, currency, id, method, name, qty, serialList, text, time } from './fields.ts';
 
-type Env = { Variables: { user: User } };
-export interface AppOptions { secure?: boolean; demo?: (type: string) => Promise<{ userId: string; shopId: string }> }
+type Env = { Variables: { user: User; version: number } };
+/** `code`: when set, nobody gets past the first screen without it. For test versions on the open internet. */
+export interface AppOptions { secure?: boolean; code?: string; demo?: (type: string) => Promise<{ userId: string; shopId: string }> }
 
 export function createApp(db: Db, opts: AppOptions = {}) {
   const app = new Hono<Env>();
-  const live = new EventEmitter().setMaxListeners(0);
-  const changed = (c: Context<Env>, what: string) => live.emit(c.var.user.shopId, what);
 
   app.onError((err, c) => {
     if (err instanceof Problem) return c.json({ error: err.message }, err.status as 400);
@@ -47,7 +45,18 @@ export function createApp(db: Db, opts: AppOptions = {}) {
   const setSession = (c: Context, token: string) =>
     setCookie(c, 'session', token, { httpOnly: true, sameSite: 'Lax', secure: !!opts.secure, path: '/', maxAge: SESSION_DAYS * 86400 });
 
-  app.get('/api/hello', c => c.json({ demo: !!opts.demo }));
+  const digest = (s: string) => createHash('sha256').update(s).digest('hex');
+  const gate = opts.code ? digest(opts.code) : null;
+  const isGate = (s: string | undefined) => !gate || (s?.length === gate.length && timingSafeEqual(Buffer.from(s), Buffer.from(gate)));
+  app.get('/api/hello', c => c.json({ demo: !!opts.demo, locked: !isGate(getCookie(c, 'gate')) }));
+  app.post('/api/enter', async c => {
+    const { code } = z.object({ code: text(200) }).parse(await c.req.json());
+    if (!isGate(digest(code))) throw new Problem('That code is not right. Check it and try again.', 403);
+    setCookie(c, 'gate', digest(code), { httpOnly: true, sameSite: 'Lax', secure: !!opts.secure, path: '/', maxAge: 180 * 86400 });
+    return c.json({ ok: true });
+  });
+  app.use('/api/*', async (c, next) => (isGate(getCookie(c, 'gate')) ? next() : c.json({ error: 'Enter the access code first.' }, 401)));
+
   app.post('/api/signup', async c => {
     const s = z.object({ shop: name, type: z.enum(SHOP_TYPES), branch: name, name, login: text().min(3), password: z.string().min(8, 'Use at least 8 characters.').max(200), vat: z.boolean() }).parse(await c.req.json());
     setSession(c, (await signUp(db, s)).token);
@@ -68,39 +77,29 @@ export function createApp(db: Db, opts: AppOptions = {}) {
 
   // Everything below needs a signed-in user.
   app.use('/api/*', async (c, next) => {
-    const user = await userFor(db, getCookie(c, 'session'));
-    if (!user) return c.json({ error: 'Sign in to continue.' }, 401);
-    c.set('user', user);
+    const who = await userFor(db, getCookie(c, 'session'));
+    if (!who) return c.json({ error: 'Sign in to continue.' }, 401);
+    c.set('user', who.user); c.set('version', who.version);
     await next();
   });
   const rank = { cashier: 0, manager: 1, owner: 2 };
   const need = (c: Context<Env>, role: User['role']) => {
     if (rank[c.var.user.role] < rank[role]) throw new Problem('Your account cannot do this. Ask the shop owner.', 403);
   };
-  const inShop = <T>(c: Context<Env>, fn: (q: Tx, user: User) => Promise<T>) => db.shop(c.var.user.shopId, q => fn(q, c.var.user));
+  const inShop = <T>(c: Context<Env>, fn: (q: Tx, user: User) => Promise<T>) => {
+    const read = c.req.method === 'GET';
+    return db.shop(c.var.user.shopId, async q => { const out = await fn(q, c.var.user); if (!read) await touch(q); return out; }, read);
+  };
   const param = (c: Context<Env>, key: string) => id.parse(c.req.param(key));
 
   app.post('/api/logout', async c => { await endSession(db, getCookie(c, 'session')!); deleteCookie(c, 'session', { path: '/' }); return c.json({ ok: true }); });
   app.get('/api/me', async c => c.json(await inShop(c, async (q, user) => {
     const [shop] = await q('select id, name, type, features, rate, lbp_step as "lbpStep", vat_bps as "vatBps", discount_alert_bps as "discountAlertBps" from shops');
-    return { user, shop, branches: await q('select id, name from branches order by created_at, name') };
+    return { user, version: c.var.version, shop, branches: await q('select id, name from branches order by created_at, name') };
   })));
 
-  // Tells every open screen of this shop that something changed, the moment it is saved.
-  app.get('/api/live', c => streamSSE(c, async stream => {
-    const shop = c.var.user.shopId;
-    const queue: string[] = [];
-    let wake = () => {};
-    const push = (what: string) => { if (!queue.includes(what)) queue.push(what); wake(); };
-    live.on(shop, push);
-    stream.onAbort(() => { live.off(shop, push); wake(); });
-    await stream.writeSSE({ event: 'ready', data: '1' });
-    while (!stream.aborted) {
-      if (!queue.length) await new Promise<void>(done => { const t = setTimeout(done, 20_000); wake = () => { clearTimeout(t); done(); }; });
-      if (stream.aborted) break;
-      await stream.writeSSE(queue.length ? { event: 'change', data: queue.shift()! } : { event: 'ping', data: '1' });
-    }
-  }));
+  // Open screens ask this every couple of seconds and reload when the number moves.
+  app.get('/api/changes', c => c.json({ version: c.var.version }));
 
   app.get('/api/dashboard', async c => { need(c, 'manager'); return c.json(await inShop(c, dashboard)); });
 
@@ -110,27 +109,23 @@ export function createApp(db: Db, opts: AppOptions = {}) {
     need(c, 'manager');
     const p = productInput.parse(await c.req.json());
     const productId = await inShop(c, (q, u) => saveProduct(q, u, p));
-    changed(c, 'products');
     return c.json({ id: productId });
   });
   app.put('/api/products/:id', async c => {
     need(c, 'manager');
     const p = productInput.parse(await c.req.json());
     await inShop(c, (q, u) => saveProduct(q, u, p, param(c, 'id')));
-    changed(c, 'products');
     return c.json({ ok: true });
   });
   app.post('/api/products/:id/archive', async c => {
     need(c, 'manager');
     await inShop(c, q => archiveProduct(q, param(c, 'id')));
-    changed(c, 'products');
     return c.json({ ok: true });
   });
   app.post('/api/import', async c => {
     need(c, 'manager');
     const b = importInput.parse(await c.req.json());
     const out = await inShop(c, (q, u) => importProducts(q, u, b));
-    changed(c, 'products');
     return c.json(out);
   });
 
@@ -140,7 +135,6 @@ export function createApp(db: Db, opts: AppOptions = {}) {
       need(c, 'manager');
       const body = schema.parse(await c.req.json());
       const out = await inShop(c, (q, u) => job(q, u, body));
-      changed(c, 'stock');
       return c.json(out);
     });
   const stockLine = z.object({ variantId: id, qty, serials: serialList.optional() });
@@ -167,7 +161,6 @@ export function createApp(db: Db, opts: AppOptions = {}) {
   app.post('/api/till/sync', async c => {
     const b = syncInput.parse(await c.req.json());
     const results = await syncTill(db, c.var.user, b);
-    if (b.events.length) changed(c, 'sales');
     return c.json({ results });
   });
 
@@ -202,7 +195,6 @@ export function createApp(db: Db, opts: AppOptions = {}) {
   app.post('/api/sales/:id/refund', async c => {
     const b = z.object({ lines: z.array(z.object({ lineId: id, count: qty, serials: serialList.optional() })).min(1), method, currency, shiftId: id.nullish(), restock: z.boolean() }).parse(await c.req.json());
     const out = await inShop(c, (q, u) => refund(q, u, param(c, 'id'), b));
-    changed(c, 'sales');
     return c.json(out);
   });
   app.get('/api/shifts', async c => {
@@ -228,7 +220,6 @@ export function createApp(db: Db, opts: AppOptions = {}) {
       if (b.owes) await pay(q, u, { kind: 'account', method: 'credit', currency: 'USD', amount: b.owes, customer: row.id, rate: 1, note: 'Opening balance' });
       return row;
     });
-    changed(c, 'customers');
     return c.json(out);
   });
   app.get('/api/customers/:id', async c => { need(c, 'manager'); return c.json(await inShop(c, q => q(`select p.kind, p.method, p.currency, p.amount, p.cents, p.note, p.at, s.receipt_no as receipt, s.id as "saleId"
@@ -241,7 +232,6 @@ export function createApp(db: Db, opts: AppOptions = {}) {
       if (!(await q('select 1 from customers where id = $1', [customer])).length) throw new Problem('That customer was not found.', 404);
       await pay(q, u, { kind: 'account', ...b, customer, rate: (await shopRules(q)).rate, note: 'Received in the office' });
     });
-    changed(c, 'customers');
     return c.json({ ok: true });
   });
 
@@ -250,7 +240,6 @@ export function createApp(db: Db, opts: AppOptions = {}) {
     need(c, 'manager');
     const { ids } = z.object({ ids: z.array(z.number().int()).max(500) }).parse(await c.req.json());
     await inShop(c, q => q('update alerts set seen = true where id = any($1::bigint[])', [ids]));
-    changed(c, 'alerts');
     return c.json({ ok: true });
   });
   app.put('/api/settings', async c => {
@@ -258,14 +247,12 @@ export function createApp(db: Db, opts: AppOptions = {}) {
     const s = z.object({ name, rate: z.number().positive().max(1e9), lbpStep: z.number().int().min(1).max(1_000_000), vatBps: z.number().int().min(0).max(5000), discountAlertBps: z.number().int().min(0).max(10_000),
       features: z.object(Object.fromEntries(FEATURES.map(f => [f, z.boolean()]))) }).parse(await c.req.json());
     await inShop(c, (q, u) => q('update shops set name=$1, rate=$2, lbp_step=$3, vat_bps=$4, discount_alert_bps=$5, features=$6 where id=$7', [s.name, s.rate, s.lbpStep, s.vatBps, s.discountAlertBps, s.features, u.shopId]));
-    changed(c, 'settings');
     return c.json({ ok: true });
   });
   app.post('/api/branches', async c => {
     need(c, 'owner');
     const b = z.object({ id: id.nullish(), name }).parse(await c.req.json());
     await inShop(c, q => (b.id ? q('update branches set name = $2 where id = $1', [b.id, b.name]) : q('insert into branches (name) values ($1)', [b.name])));
-    changed(c, 'settings');
     return c.json({ ok: true });
   });
   app.get('/api/staff', async c => { need(c, 'owner'); return c.json(await inShop(c, q => q('select id, name, login, role, active from users order by active desc, name'))); });

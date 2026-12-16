@@ -62,7 +62,7 @@ function App() {
   const [me, setMe] = useState<Me | null | 'loading' | 'unreachable'>('loading'); // null: the server says nobody is signed in
   const [, redraw] = useState(0);
   const load = useCallback(async () => {
-    try { setMe(await api<Me>('GET', '/me')); goLive(); }
+    try { const m = await api<Me>('GET', '/me'); setMe(m); goLive(m.version); }
     catch (e) { if ((e as { status: number }).status === 401) setMe(null); else setMe(m => (m === 'loading' ? 'unreachable' : m)); }
   }, []);
   useEffect(() => {

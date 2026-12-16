@@ -6,6 +6,7 @@ import { ar, arPatterns } from './ar.ts';
 
 // What the server sends ----------------------------------------------------------------------------------------------
 export interface Me {
+  version: number;
   user: { id: string; name: string; role: 'owner' | 'manager' | 'cashier' };
   shop: { id: string; name: string; type: ShopType; features: Features; rate: number; lbpStep: number; vatBps: number; discountAlertBps: number };
   branches: { id: string; name: string }[];
@@ -36,26 +37,33 @@ export async function api<T = any>(method: 'GET' | 'POST' | 'PUT', path: string,
     if (res.status === 401 && path !== '/login') signedOut();
     throw new ApiError(t(data?.error ?? 'The server is not answering. Try again in a moment.'), res.status);
   }
+  if (method !== 'GET') setTimeout(ask); // show our own change straight away
   return data as T;
 }
 
-// Live updates: one connection per window; every screen reloads what it shows when the shop changes. --------------------
+// Live updates: every open window asks for the shop's change number, and reloads what it shows when the number moves. ------
 type LiveState = 'connecting' | 'live' | 'offline';
-let state: LiveState = 'connecting', source: EventSource | null = null;
+let state: LiveState = 'connecting', seen: number | null = null, timer: ReturnType<typeof setTimeout> | undefined, asking = false;
 const watchers = new Set<() => void>(), listeners = new Set<() => void>();
 const setState = (s: LiveState) => { if (s !== state) { state = s; watchers.forEach(f => f()); } };
-export function goLive() {
-  if (source) return;
-  source = new EventSource('/api/live');
-  source.addEventListener('ready', () => { setState('live'); listeners.forEach(f => f()); }); // catch up on anything missed
-  source.addEventListener('change', () => listeners.forEach(f => f()));
-  source.onerror = () => {
-    setState('offline');
-    if (source?.readyState === EventSource.CLOSED) { source = null; setTimeout(goLive, 5000); }
-  };
+async function ask() {
+  if (seen === null || asking) return;
+  clearTimeout(timer); asking = true;
+  try {
+    const { version } = await api<{ version: number }>('GET', '/changes');
+    if (seen === null) return; // signed out meanwhile
+    const moved = version !== seen;
+    seen = version; setState('live');
+    if (moved) listeners.forEach(f => f());
+  } catch { if (seen !== null) setState('offline'); }
+  finally { asking = false; if (seen !== null) timer = setTimeout(ask, document.hidden ? 20_000 : 2000); }
 }
-export function leaveLive() { source?.close(); source = null; setState('connecting'); }
+/** `version` is the change number that came with the first data, so nothing is missed in between. */
+export function goLive(version: number) { if (seen === null) { seen = version; void ask(); } }
+export function leaveLive() { seen = null; clearTimeout(timer); setState('connecting'); }
 window.addEventListener('offline', () => setState('offline'));
+window.addEventListener('online', () => void ask());
+document.addEventListener('visibilitychange', () => { if (!document.hidden) void ask(); });
 export const useLive = () => useSyncExternalStore(f => { watchers.add(f); return () => watchers.delete(f); }, () => state);
 export const onChange = (f: () => void) => { listeners.add(f); return () => { listeners.delete(f); }; };
 

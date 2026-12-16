@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { createApp } from '../server/app.ts';
-import { openDb, type Db } from '../server/db.ts';
+import { openDb, openPostgres, type Db } from '../server/db.ts';
+import { openDemo } from '../server/demo.ts';
 import { centsToLbp, lineGross, priceSale, spread, tolerance } from '../shared/money.ts';
 
 let db: Db, app: ReturnType<typeof createApp>;
-before(async () => { db = await openDb(); app = createApp(db); });
+// Set TEST_DATABASE_URL to an empty database to run everything against a real Postgres server.
+before(async () => { db = process.env.TEST_DATABASE_URL ? await openPostgres(process.env.TEST_DATABASE_URL) : await openDb(); app = createApp(db); });
 after(() => db.close());
 
 type Call = (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any }>;
@@ -253,4 +255,48 @@ test('import groups sizes into one product and explains every row it skips', asy
   const products = await ok(s.call('GET', '/api/products'));
   assert.deepEqual(products.map((p: any) => [p.name, p.variants.length]), [['Belt', 1], ['Shirt', 2]]);
   assert.equal(products[1].variants[0].stock[s.branch], 4);
+});
+
+test('open screens learn about every change, and only about real ones', async () => {
+  const s = await shop(), v = await s.product(), now = async () => (await ok(s.call('GET', '/api/changes'))).version as number;
+  const first = await now();
+  assert.equal((await ok(s.call('GET', '/api/me'))).version, first);
+  await s.send({ type: 'sale', payload: s.sale([{ variantId: v.id }], [usd(1000)]) });
+  const second = await now();
+  assert.ok(second > first);
+  await s.send(); // a till checking in with nothing to say
+  await ok(s.call('GET', '/api/dashboard'));
+  assert.equal(await now(), second);
+});
+
+test('many tills selling at the same moment never lose a piece or count a sale twice', async () => {
+  const s = await shop(), v = await s.product({}, { openQty: 100 });
+  const out = { id: randomUUID(), type: 'drawer', payload: { shiftId: s.shift, currency: 'USD', amount: -100, note: 'Coffee', at: new Date().toISOString() } };
+  await Promise.all([
+    ...Array.from({ length: 20 }, () => s.send({ type: 'sale', payload: s.sale([{ variantId: v.id }], [usd(1000)]) })),
+    ...Array.from({ length: 5 }, () => s.send(out)), // the same event, sent five times at once
+    ...Array.from({ length: 5 }, () => ok(s.call('POST', '/api/stock/receive', { branchId: s.branch, lines: [{ variantId: v.id, qty: 2, cost: 400 }] }))),
+  ]);
+  const after = await s.find(v.id);
+  assert.deepEqual([after.stock[s.branch], after.cost], [90, 400]);
+  assert.equal((await ok(s.call('GET', '/api/shifts')))[0].expectedUsd, 5000 + 20_000 - 100);
+});
+
+test('the access code keeps strangers out of every page and lets invited people in', async () => {
+  const locked = createApp(db, { code: 'open-sesame' });
+  const call = (path: string, body?: object, cookie = '') => locked.request(path, { method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json', cookie }, body: body && JSON.stringify(body) });
+  assert.equal((await (await call('/api/hello')).json()).locked, true);
+  for (const p of ['/api/login', '/api/signup', '/api/demo']) assert.equal((await call(p, {})).status, 401, p);
+  assert.equal((await call('/api/enter', { code: 'wrong' })).status, 403);
+  const gate = (await call('/api/enter', { code: 'open-sesame' })).headers.get('set-cookie')!.split(';')[0];
+  assert.equal((await (await call('/api/hello', undefined, gate)).json()).locked, false);
+  assert.equal((await call('/api/login', { login: 'nobody-here', password: 'x' }, gate)).status, 401);
+  assert.match((await (await call('/api/login', { login: 'nobody-here', password: 'x' }, gate)).json()).error, /do not match/);
+});
+
+test('sample shops open with a busy day, and two people opening one at once share it', async () => {
+  const [a, b] = await Promise.all([openDemo(db, 'clothing'), openDemo(db, 'clothing')]);
+  assert.deepEqual(a, b);
+  const d = await db.shop(a.shopId, async q => ({ sales: (await q('select count(*) as n from sales'))[0].n, alerts: (await q('select count(*) as n from alerts where not seen'))[0].n }));
+  assert.ok(d.sales > 100 && d.alerts === 3, JSON.stringify(d));
 });

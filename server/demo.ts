@@ -1,7 +1,7 @@
 // Sample shops for demos. Everything in them is invented. They are only available outside production.
 import { randomBytes, randomUUID } from 'node:crypto';
 import { hashPassword, type User } from './auth.ts';
-import type { Db } from './db.ts';
+import { openDb, type Db, type Tx } from './db.ts';
 import { saveProduct } from './products.ts';
 import { closeShift, openShift, pay, recordSale } from './sales.ts';
 import { count, receive, transfer } from './stock.ts';
@@ -67,16 +67,48 @@ function dice(seed: number) {
 }
 const ean = (n: number) => { const s = `200${String(n).padStart(9, '0')}`; const sum = [...s].reduce((a, d, i) => a + Number(d) * (i % 2 ? 3 : 1), 0); return s + ((10 - (sum % 10)) % 10); };
 
-const building = new Map<string, Promise<{ userId: string; shopId: string }>>();
+interface Who { userId: string; shopId: string }
+const building = new Map<string, Promise<Who>>();
+/** Everyone shares one sample shop per type. A new one is made each day, so "today" always has sales in it. */
 export function openDemo(db: Db, type: string) {
   const key = (type in SAMPLES ? type : 'electronics') as ShopType;
-  if (!building.has(key)) building.set(key, find(db, key).catch(e => { building.delete(key); throw e; }));
+  if (!building.has(key)) building.set(key, find(db, key).finally(() => building.delete(key)));
   return building.get(key)!;
 }
+const todays = async (q: Tx, type: ShopType): Promise<Who | null> => {
+  const [old] = await q(`select u.id, u.shop_id from users u join shops s on s.id = u.shop_id where u.login = $1
+    and (s.created_at at time zone s.tz)::date = (now() at time zone s.tz)::date`, [`sample-${type}@demo`]);
+  return old ? { userId: old.id, shopId: old.shop_id } : null;
+};
 async function find(db: Db, type: ShopType) {
-  const [old] = await db.admin(q => q('select id, shop_id from users where login = $1', [`sample-${type}@demo`]));
-  return old ? { userId: old.id as string, shopId: old.shop_id as string } : build(db, type);
+  const old = await db.admin(q => todays(q, type));
+  if (old) return old;
+  // Two weeks of trading is thousands of small steps. Doing them in memory and copying the result over takes seconds instead of minutes.
+  const memory = await openDb();
+  try {
+    const made = await build(memory, type);
+    const tables = await memory.admin(async q => {
+      const all: [string, object[]][] = [];
+      for (const name of TABLES) all.push([name, (await q(`select json_agg(to_json(t)) as rows from ${name} t`))[0].rows ?? []]);
+      return all;
+    });
+    return await db.admin(async q => {
+      await q('select pg_advisory_xact_lock(hashtextextended($1, 0))', [`sample-${type}`]);
+      const other = await todays(q, type); // someone else was quicker
+      if (other) return other;
+      await q(`update users set login = login || '-' || shop_id where login like $1`, [`sample-${type}%@demo`]);
+      for (const [name, rows] of tables) {
+        if (!rows.length) continue;
+        const columns = Object.keys(rows[0]).filter(c => !(c === 'id' && NUMBERED.has(name))).map(c => `"${c}"`).join(', ');
+        await q(`insert into ${name} (${columns}) select ${columns} from json_populate_recordset(null::${name}, $1::json)${NUMBERED.has(name) ? ' order by id' : ''}`, [JSON.stringify(rows)]);
+      }
+      return made;
+    });
+  } finally { await memory.close(); }
 }
+// Parents before children. The numbered ones give out their own ids.
+const TABLES = ['shops', 'users', 'branches', 'devices', 'products', 'variants', 'packs', 'stock_levels', 'stock_moves', 'serials', 'suppliers', 'deliveries', 'customers', 'shifts', 'sales', 'sale_lines', 'payments', 'counts', 'alerts'];
+const NUMBERED = new Set(['stock_moves', 'alerts']);
 
 async function build(db: Db, type: ShopType) {
   const s = SAMPLES[type]!, random = dice(type.length * 7919), pick = <T>(a: T[]) => a[Math.floor(random() * a.length)];

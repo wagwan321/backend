@@ -41,29 +41,38 @@ export async function signUp(db: Db, s: SignUp) {
   });
 }
 
-// Slows password guessing: after 8 misses a login waits 10 minutes.
-const misses = new Map<string, { n: number; until: number }>();
+// Slows password guessing: after 8 misses a login waits 10 minutes. Kept in the database, so it holds on every copy of the server.
 const decoy = hashPassword(randomBytes(12).toString('hex'));
 
 export async function signIn(db: Db, loginRaw: string, password: string) {
   const login = loginRaw.trim().toLowerCase();
-  const m = misses.get(login);
-  if (m && m.n >= 8 && m.until > Date.now()) throw new Problem('Too many attempts. Wait 10 minutes, then try again.', 429);
-  const [u] = await db.admin(q => q('select id, shop_id, pass_hash from users where login = $1 and active', [login]));
+  const { blocked, u } = await db.admin(async q => ({
+    blocked: (await q('select 1 from login_misses where login = $1 and n >= 8 and until > now()', [login])).length > 0,
+    u: (await q('select id, shop_id, pass_hash from users where login = $1 and active', [login]))[0],
+  }));
+  if (blocked) throw new Problem('Too many attempts. Wait 10 minutes, then try again.', 429);
   const ok = await matches(password, u?.pass_hash ?? (await decoy));
   if (!u || !ok) {
-    if (misses.size > 10_000) misses.clear();
-    misses.set(login, { n: (m && m.until > Date.now() ? m.n : 0) + 1, until: Date.now() + 600_000 });
+    await db.admin(async q => {
+      await q('delete from login_misses where until < now()');
+      await q(`insert into login_misses (login, n, until) values ($1, 1, now() + interval '10 minutes')
+        on conflict (login) do update set n = login_misses.n + 1, until = excluded.until`, [login]);
+    });
     throw new Problem('That login and password do not match.', 401);
   }
-  misses.delete(login);
-  return db.admin(q => startSession(q, u.id, u.shop_id));
+  return db.admin(async q => {
+    await q('delete from login_misses where login = $1', [login]);
+    return startSession(q, u.id, u.shop_id);
+  });
 }
 
-export async function userFor(db: Db, token: string | undefined): Promise<User | null> {
+/** Who this is, and the shop's change counter. */
+export async function userFor(db: Db, token: string | undefined): Promise<{ user: User; version: number } | null> {
   if (!token) return null;
-  const [u] = await db.admin(q => q(`select u.id, u.shop_id as "shopId", u.name, u.role from sessions s join users u on u.id = s.user_id
+  const [u] = await db.admin(q => q(`select u.id, u.shop_id as "shopId", u.name, u.role, h.version from sessions s join users u on u.id = s.user_id join shops h on h.id = u.shop_id
     where s.token_hash = $1 and s.expires_at > now() and u.active`, [tokenHash(token)]));
-  return u ?? null;
+  if (!u) return null;
+  const { version, ...user } = u;
+  return { user, version };
 }
 export const endSession = (db: Db, token: string) => db.admin(q => q('delete from sessions where token_hash = $1', [tokenHash(token)]));
