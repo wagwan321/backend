@@ -2,6 +2,7 @@
 export const ar: Record<string, string> = {
   // Getting around
   'Main': 'القائمة الرئيسية', 'Menu': 'القائمة', 'Open the till': 'افتح الصندوق', 'Live': 'متصل', 'Connecting': 'جارٍ الاتصال', 'No connection, retrying': 'لا يوجد اتصال، نعيد المحاولة', 'Sign out': 'تسجيل الخروج', 'Close': 'إغلاق', 'Back': 'رجوع', 'Try again': 'أعد المحاولة',
+  'The app cannot reach its database.': 'لا يستطيع التطبيق الوصول إلى قاعدة بياناته.', 'Your internet is fine. This has to be fixed on the server. Trying again every few seconds.': 'اتصالك بالإنترنت سليم. يجب إصلاح هذا على الخادم. نعيد المحاولة كل بضع ثوانٍ.',
   'The office needs a connection.': 'المكتب يحتاج إلى اتصال بالإنترنت.', 'Trying again every few seconds. The till still works.': 'نعيد المحاولة كل بضع ثوانٍ. الصندوق ما زال يعمل.', 'No connection. Check the internet and try again.': 'لا يوجد اتصال. تحقق من الإنترنت وأعد المحاولة.', 'The server is not answering. Try again in a moment.': 'الخادم لا يستجيب. أعد المحاولة بعد قليل.',
   'Today': 'اليوم', 'Products': 'المنتجات', 'Stock': 'المخزون', 'Sales': 'المبيعات', 'Customers': 'الزبائن', 'Cash drawers': 'صناديق النقد', 'Settings': 'الإعدادات', 'Save': 'حفظ', 'Saved': 'تم الحفظ', 'Done': 'تم', 'Remove': 'إزالة', 'Change': 'الباقي', 'Pick another': 'اختر غيره', 'Quantity': 'الكمية', 'Search': 'بحث', 'Add': 'إضافة', 'All': 'الكل', 'None': 'لا شيء', 'Clear': 'إفراغ',
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { createApp } from '../server/app.ts';
-import { openDb, openPostgres, type Db } from '../server/db.ts';
+import { openDb, openPostgres, withSsl, type Db } from '../server/db.ts';
 import { openDemo } from '../server/demo.ts';
 import { centsToLbp, lineGross, priceSale, spread, tolerance } from '../shared/money.ts';
 
@@ -299,4 +299,17 @@ test('sample shops open with a busy day, and two people opening one at once shar
   assert.deepEqual(a, b);
   const d = await db.shop(a.shopId, async q => ({ sales: (await q('select count(*) as n from sales'))[0].n, alerts: (await q('select count(*) as n from alerts where not seen'))[0].n }));
   assert.ok(d.sales > 100 && d.alerts === 3, JSON.stringify(d));
+});
+
+test('no table is open to other database users, such as the public web API of a host', async () => {
+  const open = await db.admin(q => q(`select relname from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r' and not relrowsecurity`));
+  assert.deepEqual(open, []);
+  const others = await db.admin(q => q(`select tablename, policyname from pg_policies where schemaname = 'public' and roles <> '{app}'`));
+  assert.deepEqual(others, []);
+});
+
+test('connections to Supabase are always encrypted, and other addresses are left alone', () => {
+  const pooler = 'postgres://postgres.ref:p%40ss@aws-0-eu-central-1.pooler.supabase.com:6543/postgres';
+  for (const url of [pooler, `${pooler}?sslmode=disable`, `${pooler}?sslmode=require&supa=base-pooler.x`]) assert.match(withSsl(url), /[?&]sslmode=require.*uselibpqcompat=true/);
+  assert.equal(withSsl('postgres://a:b@ep-x.eu-central-1.aws.neon.tech/db?sslmode=require'), 'postgres://a:b@ep-x.eu-central-1.aws.neon.tech/db?sslmode=require');
 });

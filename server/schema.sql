@@ -255,6 +255,9 @@ do $$ declare t text; begin
   grant delete on packs to app;
 end $$;
 alter table shops enable row level security;
+-- Some hosts (Supabase) put a public web API in front of every table. With no policy, these stay closed to it.
+alter table sessions enable row level security;
+alter table login_misses enable row level security;
 drop policy if exists own_shop on shops;
 create policy own_shop on shops to app using (id = current_setting('app.shop')::uuid);
 grant select, update on shops to app;

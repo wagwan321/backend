@@ -37,12 +37,20 @@ export async function openDb(folder?: string): Promise<Db> {
   return build(fn => pg.transaction(tx => fn(async (sql, params) => (await tx.query(sql, params as any[])).rows as any[])) as Promise<any>, () => pg.close());
 }
 
+/** Supabase signs its own certificates, which Node does not know. Keep the connection encrypted, the way Postgres' own tools treat sslmode=require. */
+export const withSsl = (url: string) => {
+  if (!/@[^/?]*\.supabase\.(com|co)[:/]/.test(url)) return url;
+  const [base, query] = url.split('?'), params = new URLSearchParams(query);
+  params.set('sslmode', 'require'); params.set('uselibpqcompat', 'true');
+  return `${base}?${params}`;
+};
+
 /** A Postgres server somewhere else, shared by every copy of the app that is running. */
 export async function openPostgres(url: string): Promise<Db> {
   const { default: pg } = await import('pg');
   const parsers: Record<number, (v: string) => unknown> = { 1700: Number, 20: Number, 1184: isoTime };
   const pool = new pg.Pool({
-    connectionString: url, max: 8, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 15_000,
+    connectionString: withSsl(url), max: 8, idleTimeoutMillis: 10_000, connectionTimeoutMillis: 15_000,
     types: { getTypeParser: ((type: number, format: any) => (format !== 'binary' && parsers[type]) || pg.types.getTypeParser(type, format)) as typeof pg.types.getTypeParser },
   });
   pool.on('error', err => console.error('An idle database connection closed:', err.message));
@@ -72,6 +80,7 @@ export async function openPostgres(url: string): Promise<Db> {
     await transaction(async q => {
       await q(`select pg_advisory_xact_lock(hashtextextended('app_setup', 0))`);
       await q('create table if not exists app_setup (schema text primary key, at timestamptz not null default now())');
+      await q('alter table app_setup enable row level security');
       if (await ready(q)) return;
       await q(sql);
       await q('insert into app_setup (schema) values ($1)', [wanted]);

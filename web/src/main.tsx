@@ -59,11 +59,11 @@ function Office({ me }: { me: Me }) {
 
 function App() {
   const path = usePath();
-  const [me, setMe] = useState<Me | null | 'loading' | 'unreachable'>('loading'); // null: the server says nobody is signed in
+  const [me, setMe] = useState<Me | null | 'loading' | 'unreachable' | 'broken'>('loading'); // null: nobody is signed in; broken: the server answers, but with an error
   const [, redraw] = useState(0);
   const load = useCallback(async () => {
     try { const m = await api<Me>('GET', '/me'); setMe(m); goLive(m.version); }
-    catch (e) { if ((e as { status: number }).status === 401) setMe(null); else setMe(m => (m === 'loading' ? 'unreachable' : m)); }
+    catch (e) { if ((e as { status: number }).status === 401) setMe(null); else { const why = (e as { status: number }).status ? 'broken' : 'unreachable'; setMe(m => (typeof m === 'string' ? why : m)); } }
   }, []);
   useEffect(() => {
     void load();
@@ -73,13 +73,14 @@ function App() {
     return () => { window.removeEventListener('signed-out', out); window.removeEventListener('lang', lang); off(); };
   }, [load]);
 
-  useEffect(() => { if (me !== 'unreachable') return; const timer = setInterval(load, 5000); return () => clearInterval(timer); }, [me, load]);
+  useEffect(() => { if (me !== 'unreachable' && me !== 'broken') return; const timer = setInterval(load, 5000); return () => clearInterval(timer); }, [me, load]);
 
   // The till looks after itself: it must open with no internet, when nobody can be asked who is signed in.
   let view;
   if (me === 'loading' && path === '/till') view = null;
-  else if (path === '/till') view = me === null ? <Till me={null} signIn={<Welcome onDone={load} />} /> : <Till me={me === 'unreachable' ? null : me as Me} />;
+  else if (path === '/till') view = me === null ? <Till me={null} signIn={<Welcome onDone={load} />} /> : <Till me={typeof me === 'string' ? null : me} />;
   else if (me === 'unreachable') view = <div className="splash"><Empty title={t('The office needs a connection.')}><p>{t('Trying again every few seconds. The till still works.')}</p><Link to="/till" className="button primary">{t('Open the till')}</Link></Empty></div>;
+  else if (me === 'broken') view = <div className="splash"><Empty title={t('The app cannot reach its database.')}><p>{t('Your internet is fine. This has to be fixed on the server. Trying again every few seconds.')}</p></Empty></div>;
   else if (me === 'loading') view = <div className="splash"><Logo height={40} /></div>;
   else if (!me) view = <Welcome onDone={() => { go('/'); void load(); }} />;
   else view = <Office me={me} />;
