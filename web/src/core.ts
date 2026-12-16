@@ -129,3 +129,6 @@ export const onHand = (v: Variant, branch?: string) => (branch ? (v.stock[branch
 // Pages --------------------------------------------------------------------------------------------------------------
 export function go(to: string) { if (to !== location.pathname) { history.pushState(null, '', to); window.dispatchEvent(new PopStateEvent('popstate')); window.scrollTo(0, 0); } }
 export const usePath = () => useSyncExternalStore(f => { window.addEventListener('popstate', f); return () => window.removeEventListener('popstate', f); }, () => location.pathname);
+
+/** Serial numbers typed or scanned one per line, without repeats. */
+export const splitLines = (s: string) => [...new Set(s.split(/[\n,]/).map(x => x.trim()).filter(Boolean))];

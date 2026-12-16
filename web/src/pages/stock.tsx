@@ -1,6 +1,6 @@
 import { Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import { api, dateTime, fullName, num, onHand, readCents, readNumber, sum, t, unitName, usd, useData, type Me, type Product, type Serial } from '../core.ts';
+import { api, dateTime, fullName, num, onHand, readCents, readNumber, splitLines as lines, sum, t, unitName, usd, useData, type Me, type Product, type Serial } from '../core.ts';
 import { Field, ItemPicker, onSubmit, Problem, toast, useSave, type Item } from '../ui.tsx';
 
 const TABS = ['receive', 'move', 'count', 'fix', 'history'] as const;
@@ -23,7 +23,6 @@ export function Stock({ me }: { me: Me }) {
 
 const Branch = ({ me, label, value, onChange }: { me: Me; label: string; value: string; onChange: (v: string) => void }) =>
   <Field label={label}>{id => <select id={id} value={value} onChange={e => onChange(e.target.value)}>{me.branches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}</select>}</Field>;
-const lines = (s: string) => [...new Set(s.split(/[\n,]/).map(x => x.trim()).filter(Boolean))];
 
 interface ReceiveLine extends Item { key: string; qty: string; cost: string; pack: { name: string; qty: number } | null; serials: string }
 function Receive({ me, products }: { me: Me; products: Product[] }) {
