@@ -76,7 +76,7 @@ export function openDemo(db: Db, type: string) {
   return building.get(key)!;
 }
 const todays = async (q: Tx, type: ShopType): Promise<Who | null> => {
-  const [old] = await q(`select u.id, u.shop_id from users u join shops s on s.id = u.shop_id where u.login = $1
+  const [old] = await q(`select u.id, u.shop_id from users u join shops s on s.id = u.shop_id where u.login = $1 and s.sample
     and (s.created_at at time zone s.tz)::date = (now() at time zone s.tz)::date`, [`sample-${type}@demo`]);
   return old ? { userId: old.id, shopId: old.shop_id } : null;
 };
@@ -96,7 +96,7 @@ async function find(db: Db, type: ShopType) {
       await q('select pg_advisory_xact_lock(hashtextextended($1, 0))', [`sample-${type}`]);
       const other = await todays(q, type); // someone else was quicker
       if (other) return other;
-      await q(`update users set login = login || '-' || shop_id where login like $1`, [`sample-${type}%@demo`]);
+      await q(`update users set login = login || '-' || shop_id where login like $1 and shop_id in (select id from shops where sample)`, [`sample-${type}%@demo`]);
       for (const [name, rows] of tables) {
         if (!rows.length) continue;
         const columns = Object.keys(rows[0]).filter(c => !(c === 'id' && NUMBERED.has(name))).map(c => `"${c}"`).join(', ');
@@ -114,7 +114,7 @@ async function build(db: Db, type: ShopType) {
   const s = SAMPLES[type]!, random = dice(type.length * 7919), pick = <T>(a: T[]) => a[Math.floor(random() * a.length)];
   const locked = await hashPassword(randomBytes(24).toString('hex')); // nobody can sign in with a password here
   const ids = await db.admin(async q => {
-    const [shop] = await q('insert into shops (name, type, features, vat_bps) values ($1,$2,$3,1100) returning id', [s.shop, type, PRESETS[type].features]);
+    const [shop] = await q('insert into shops (name, type, features, vat_bps, sample) values ($1,$2,$3,1100,true) returning id', [s.shop, type, PRESETS[type].features]);
     const branches = [];
     for (const [i, b] of s.branches.entries()) branches.push((await q(`insert into branches (shop_id, name, created_at) values ($1,$2, now() + make_interval(secs => $3)) returning id`, [shop.id, b, i]))[0].id as string);
     const add = async (name: string, login: string, role: string) => (await q('insert into users (shop_id, name, login, pass_hash, role) values ($1,$2,$3,$4,$5) returning id', [shop.id, name, login, locked, role]))[0].id as string;

@@ -282,11 +282,15 @@ test('many tills selling at the same moment never lose a piece or count a sale t
   assert.equal((await ok(s.call('GET', '/api/shifts')))[0].expectedUsd, 5000 + 20_000 - 100);
 });
 
-test('the access code keeps strangers out of every page and lets invited people in', async () => {
+test('without the access code nobody can make a shop or open a sample, but people with an account can sign in', async () => {
   const locked = createApp(db, { code: 'open-sesame' });
   const call = (path: string, body?: object, cookie = '') => locked.request(path, { method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json', cookie }, body: body && JSON.stringify(body) });
   assert.equal((await (await call('/api/hello')).json()).locked, true);
-  for (const p of ['/api/login', '/api/signup', '/api/demo']) assert.equal((await call(p, {})).status, 401, p);
+  for (const p of ['/api/signup', '/api/demo', '/api/products']) assert.equal((await call(p, {})).status, 401, p);
+  assert.match((await (await call('/api/signup', {})).json()).error, /access code/);
+  const mine = await shop(), { user } = await ok(mine.call('GET', '/api/me'));
+  assert.equal(user.role, 'owner');
+  assert.equal((await call('/api/login', { login: `owner${n}@test`, password: 'test-password' })).status, 200);
   assert.equal((await call('/api/enter', { code: 'wrong' })).status, 403);
   const gate = (await call('/api/enter', { code: 'open-sesame' })).headers.get('set-cookie')!.split(';')[0];
   assert.equal((await (await call('/api/hello', undefined, gate)).json()).locked, false);
@@ -312,4 +316,148 @@ test('connections to Supabase are always encrypted, and other addresses are left
   const pooler = 'postgres://postgres.ref:p%40ss@aws-0-eu-central-1.pooler.supabase.com:6543/postgres';
   for (const url of [pooler, `${pooler}?sslmode=disable`, `${pooler}?sslmode=require&supa=base-pooler.x`]) assert.match(withSsl(url), /[?&]sslmode=require.*uselibpqcompat=true/);
   assert.equal(withSsl('postgres://a:b@ep-x.eu-central-1.aws.neon.tech/db?sslmode=require'), 'postgres://a:b@ep-x.eu-central-1.aws.neon.tech/db?sslmode=require');
+});
+
+// Envision's own page ---------------------------------------------------------------------------------------------------
+const SETUP = 'setup-code-for-tests';
+let team: Call | undefined;
+const cookieOf = (res: Response) => res.headers.get('set-cookie')!.split(';')[0];
+const post = (path: string, body: object, cookie = '') => app.request(path, { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
+/** The first person at Envision, signed in. */
+async function envision() {
+  if (team) return team;
+  app = createApp(db, { setup: SETUP });
+  const me = { name: 'Admin', login: 'admin@envision', password: 'a-long-test-password' };
+  assert.equal((await post('/api/envision/setup', { ...me, code: 'wrong' })).status, 403);
+  assert.equal((await post('/api/envision/setup', { ...me, code: SETUP, password: 'short' })).status, 400);
+  const res = await post('/api/envision/setup', { ...me, code: SETUP });
+  assert.equal(res.status, 200, await res.clone().text());
+  return (team = client(cookieOf(res)));
+}
+let made = 0;
+const newClient = async (admin: Call) => {
+  const login = `client${++made}@shop`;
+  return { login, ...(await ok(admin('POST', '/api/envision/shops', { shop: `Client ${made}`, type: 'clothing', branch: 'Hamra', name: 'Rima', login: login.toUpperCase(), vat: false, phone: '', price: 3900, paidUntil: '2030-01-31' }))) as { id: string; link: string } };
+};
+
+test('the Envision page: one setup, its own accounts, and closed to every shop', async () => {
+  const admin = await envision();
+  assert.equal((await post('/api/envision/setup', { code: SETUP, name: 'Thief', login: 'thief', password: 'a-long-test-password' })).status, 409);
+  const s = await shop();
+  for (const [m, p] of [['GET', '/me'], ['GET', '/shops'], ['GET', '/team'], ['POST', '/shops'], ['POST', '/team'], ['GET', `/shops/${randomUUID()}`], ['POST', `/owners/${randomUUID()}/link`], ['POST', `/payments/${randomUUID()}/remove`]])
+    for (const who of [s.call, client()]) assert.equal((await who(m, `/api/envision${p}`, m === 'POST' ? {} : undefined)).status, 401, p);
+  // An Envision account is not a shop account, and the other way round.
+  assert.equal((await post('/api/login', { login: 'admin@envision', password: 'a-long-test-password' })).status, 401);
+  assert.equal((await post('/api/envision/login', { login: `owner${n}@test`, password: 'test-password' })).status, 401);
+  assert.equal((await admin('GET', '/api/products')).status, 401);
+  for (let i = 0; i < 8; i++) await post('/api/envision/login', { login: 'nobody@envision', password: 'guess' });
+  assert.equal((await post('/api/envision/login', { login: 'nobody@envision', password: 'guess' })).status, 429);
+  // The database itself refuses: the role that shops work as has no rights here at all.
+  const { user } = await ok(s.call('GET', '/api/me'));
+  for (const t of ['admins', 'admin_sessions', 'password_links', 'clients', 'client_payments', 'admin_log', 'sessions'])
+    await assert.rejects(db.shop(user.shopId, q => q(`select * from ${t}`)), /permission denied/, t);
+});
+
+test('a new client gets a private link that works once, and only they know the password', async () => {
+  const admin = await envision(), c = await newClient(admin);
+  assert.equal((await post('/api/login', { login: c.login, password: c.link })).status, 401);
+  const about = await (await post('/api/password/check', { token: c.link })).json();
+  assert.deepEqual(about, { name: 'Rima', login: c.login, shop: `Client ${made}` });
+  assert.equal((await post('/api/password/set', { token: c.link, password: 'short' })).status, 400);
+  const [a, b] = await Promise.all([post('/api/password/set', { token: c.link, password: 'rimas-password' }), post('/api/password/set', { token: c.link, password: 'thief-password' })]);
+  assert.deepEqual([a.status, b.status].sort(), [200, 410]); // two at once: one wins
+  assert.equal((await post('/api/password/check', { token: c.link })).status, 410);
+  const winner = a.status === 200 ? a : b, right = a.status === 200 ? 'rimas-password' : 'thief-password', rima = client(cookieOf(winner));
+  assert.equal((await ok(rima('GET', '/api/me'))).shop.id, c.id);
+  assert.equal((await post('/api/login', { login: c.login, password: right })).status, 200);
+
+  // Forgotten: a new link switches the older one off and signs everything out.
+  const { owners } = await ok(admin('GET', `/api/envision/shops/${c.id}`));
+  const one = (await ok(admin('POST', `/api/envision/owners/${owners[0].id}/link`))).link, two = (await ok(admin('POST', `/api/envision/owners/${owners[0].id}/link`))).link;
+  assert.equal((await post('/api/password/set', { token: one, password: 'another-password' })).status, 410);
+  assert.equal((await rima('GET', '/api/me')).status, 200); // making a link changes nothing until it is used
+  assert.equal((await post('/api/password/set', { token: two, password: 'another-password' })).status, 200);
+  assert.equal((await rima('GET', '/api/me')).status, 401);
+  // Links run out.
+  const late = (await ok(admin('POST', `/api/envision/owners/${owners[0].id}/link`))).link;
+  await db.admin(q => q(`update password_links set expires_at = now() - interval '1 minute'`));
+  assert.equal((await post('/api/password/set', { token: late, password: 'another-password' })).status, 410);
+});
+
+test('a paused shop is locked out, but keeps what its tills had already sold', async () => {
+  const admin = await envision(), s = await shop(), v = await s.product(), { shop: mine, version } = await ok(s.call('GET', '/api/me'));
+  await ok(admin('POST', `/api/envision/shops/${mine.id}/pause`, { paused: true }));
+  const me = await ok(s.call('GET', '/api/me'));
+  assert.equal(me.paused, true);
+  assert.ok(me.version > version); // open screens notice
+  for (const p of ['/api/products', '/api/dashboard', '/api/staff', '/api/sales', '/api/nothing']) assert.equal((await s.call('GET', p)).status, 402, p);
+  assert.equal((await s.call('POST', '/api/branches', { name: 'Sneaky' })).status, 402);
+  const { results } = await s.send({ type: 'sale', payload: s.sale([{ variantId: v.id, count: 2 }], [usd(2000)]) });
+  assert.equal(results[0].ok, true);
+  const other = await shop(); // nobody else notices
+  assert.equal((await ok(other.call('GET', '/api/me'))).paused, false);
+  await ok(admin('POST', `/api/envision/shops/${mine.id}/pause`, { paused: false }));
+  assert.equal((await s.find(v.id)).stock[s.branch], 8);
+});
+
+test('payments move the paid-until date, every change is written down, and sales figures stay private', async () => {
+  const admin = await envision(), c = await newClient(admin), at = `/api/envision/shops/${c.id}`;
+  await ok(admin('POST', `${at}/payments`, { amount: 3900, paidOn: '2030-01-30', until: '2030-02-28' }));
+  let d = await ok(admin('GET', at));
+  assert.equal(d.paidUntil, '2030-02-28');
+  assert.deepEqual(d.payments.map((p: any) => [p.amount, p.paidOn, p.until, p.admin]), [[3900, '2030-01-30', '2030-02-28', 'Admin']]);
+  await ok(admin('PUT', at, { phone: '03 000 000', price: 4500, paidUntil: '2030-03-31', note: 'Pays by card' }));
+  await ok(admin('POST', `/api/envision/payments/${d.payments[0].id}/remove`));
+  d = await ok(admin('GET', at));
+  assert.deepEqual([d.price, d.paidUntil, d.note, d.payments.length], [4500, '2030-03-31', 'Pays by card', 0]);
+  assert.equal(d.log.length, 5);
+  for (const bad of [{ amount: 0, paidOn: '2030-01-30', until: '2030-02-28' }, { amount: 3900, paidOn: 'today', until: '2030-02-28' }]) assert.equal((await admin('POST', `${at}/payments`, bad)).status, 400);
+  const list = await ok(admin('GET', '/api/envision/shops'));
+  assert.ok(list.some((x: any) => x.id === c.id));
+  assert.ok(!/total|profit|cogs|stockValue/.test(JSON.stringify([d, list])));
+  // Samples are not clients.
+  const demo = await openDemo(db, 'clothing');
+  assert.ok(!(await ok(admin('GET', '/api/envision/shops'))).some((x: any) => x.id === demo.shopId));
+  assert.equal((await admin('POST', `/api/envision/shops/${demo.shopId}/pause`, { paused: true })).status, 404);
+  assert.equal((await admin('POST', `/api/envision/owners/${demo.userId}/link`)).status, 404);
+});
+
+test('the Envision team: a partner joins by link, and is out the moment they are switched off', async () => {
+  const admin = await envision(), { link } = await ok(admin('POST', '/api/envision/team', { name: 'Partner', login: 'partner@envision' }));
+  assert.equal((await post('/api/password/set', { token: link, password: 'only-eight' })).status, 400); // at least 12 here
+  const res = await post('/api/password/set', { token: link, password: 'a-partners-password' }), partner = client(cookieOf(res));
+  assert.deepEqual(await res.json(), { to: '/envision' });
+  const { id: partnerId } = await ok(partner('GET', '/api/envision/me')), { id: adminId } = await ok(admin('GET', '/api/envision/me'));
+  assert.equal((await partner('POST', `/api/envision/team/${partnerId}/active`, { active: false })).status, 400);
+  const unused = (await ok(admin('POST', `/api/envision/team/${partnerId}/link`))).link;
+  await ok(admin('POST', `/api/envision/team/${partnerId}/active`, { active: false }));
+  assert.equal((await partner('GET', '/api/envision/shops')).status, 401);
+  assert.equal((await post('/api/envision/login', { login: 'partner@envision', password: 'a-partners-password' })).status, 401);
+  assert.equal((await post('/api/password/set', { token: unused, password: 'a-partners-password' })).status, 410);
+  assert.equal((await ok(admin('GET', '/api/envision/me'))).id, adminId);
+});
+
+test('passwords in a shop: people change their own, and the owner resets only their own staff', async () => {
+  const s = await shop(), other = await shop(), login = `cashier${n}@test`, owner = `owner${n - 1}@test`;
+  await ok(s.call('POST', '/api/staff', { name: 'Sami', login, password: 'first-password', role: 'cashier' }));
+  const signIn = async (password: string, who = login) => { const r = await post('/api/login', { login: who, password }); return r.status === 200 ? client(cookieOf(r)) : r.status; };
+  const phone = (await signIn('first-password')) as Call, till = (await signIn('first-password')) as Call;
+  assert.equal((await phone('POST', '/api/password', { current: 'wrong', password: 'second-password' })).status, 403);
+  await ok(phone('POST', '/api/password', { current: 'first-password', password: 'second-password' }));
+  assert.equal((await phone('GET', '/api/me')).status, 200);
+  assert.equal((await till('GET', '/api/me')).status, 401);
+  assert.equal(await signIn('first-password'), 401);
+
+  const sami = (await ok(s.call('GET', '/api/staff'))).find((p: any) => p.login === login).id, { user } = await ok(s.call('GET', '/api/me'));
+  assert.equal((await other.call('POST', `/api/staff/${sami}/password`, { password: 'stolen-password' })).status, 404);
+  assert.equal((await phone('POST', `/api/staff/${sami}/password`, { password: 'stolen-password' })).status, 403);
+  assert.equal((await s.call('POST', `/api/staff/${user.id}/password`, { password: 'without-the-old' })).status, 404); // an owner needs the current one
+  await ok(s.call('POST', `/api/staff/${sami}/password`, { password: 'third-password' }));
+  assert.equal((await phone('GET', '/api/me')).status, 401);
+  assert.equal(typeof (await signIn('third-password')), 'function');
+  // Guessing the current password from a stolen screen is slowed down like signing in.
+  for (let i = 0; i < 8; i++) await s.call('POST', '/api/password', { current: `guess ${i}`, password: 'stolen-password' });
+  assert.equal((await s.call('POST', '/api/password', { current: 'test-password', password: 'stolen-password' })).status, 429);
+  assert.equal(await signIn('test-password', owner), 429);
+  assert.equal((await s.call('POST', '/api/staff', { name: 'X', login: 'sample-clothing@demo', password: 'some-password', role: 'cashier' })).status, 409);
 });

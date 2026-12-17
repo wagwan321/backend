@@ -7,6 +7,7 @@ import { ar, arPatterns } from './ar.ts';
 // What the server sends ----------------------------------------------------------------------------------------------
 export interface Me {
   version: number;
+  paused: boolean; // Envision stopped this shop for now
   user: { id: string; name: string; role: 'owner' | 'manager' | 'cashier' };
   shop: { id: string; name: string; type: ShopType; features: Features; rate: number; lbpStep: number; vatBps: number; discountAlertBps: number };
   branches: { id: string; name: string }[];

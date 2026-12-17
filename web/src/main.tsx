@@ -3,7 +3,7 @@ import '@fontsource-variable/dm-sans';
 import '@fontsource/ibm-plex-sans-arabic/arabic-400.css';
 import '@fontsource/ibm-plex-sans-arabic/arabic-600.css';
 import './styles.css';
-import { Banknote, Boxes, ChartNoAxesColumn, LogOut, Menu, Package, ReceiptText, ScanBarcode, Settings as Gear, Users } from 'lucide-react';
+import { Banknote, Boxes, ChartNoAxesColumn, KeyRound, LogOut, Menu, Package, ReceiptText, ScanBarcode, Settings as Gear, Users } from 'lucide-react';
 import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, go, goLive, lang, leaveLive, onChange, setLang, t, useLive, usePath, type Me } from './core.ts';
@@ -16,6 +16,9 @@ import { Sales } from './pages/sales.tsx';
 import { Customers } from './pages/customers.tsx';
 import { Cash } from './pages/cash.tsx';
 import { Settings } from './pages/settings.tsx';
+import { ChangePassword, ChoosePassword } from './pages/password.tsx';
+import { Envision } from './pages/envision.tsx';
+import { sync } from './till/store.ts';
 import { Till } from './till/till.tsx';
 
 const PAGES = [
@@ -31,6 +34,14 @@ const RANK = { cashier: 0, manager: 1, owner: 2 };
 
 export const LangButton = () => <button type="button" className="quiet" lang={lang === 'ar' ? 'en' : 'ar'} onClick={() => setLang(lang === 'ar' ? 'en' : 'ar')}>{lang === 'ar' ? 'English' : 'العربية'}</button>;
 
+const leave = async () => { await api('POST', '/logout').catch(() => {}); window.dispatchEvent(new Event('signed-out')); };
+
+/** What everyone in a paused shop sees. Sales a till had not sent yet still go through, so nothing is lost. */
+function Paused({ me }: { me: Me }) {
+  useEffect(() => { void sync().catch(() => {}); }, []); // the sales go first; the prices that come after are refused, which is fine
+  return <div className="splash"><Empty title={t('{shop} is paused', { shop: me.shop.name })}><p>{t('Nothing was deleted. Contact Envision to switch it back on.')}</p><div className="row"><LangButton /><button type="button" className="quiet" onClick={leave}><LogOut size={15} aria-hidden />{t('Sign out')}</button></div></Empty></div>;
+}
+
 function Office({ me }: { me: Me }) {
   const path = usePath(), live = useLive();
   const pages = PAGES.filter(p => RANK[me.user.role] >= p.role);
@@ -38,7 +49,7 @@ function Office({ me }: { me: Me }) {
   const Page = here.page;
   const [menu, setMenu] = useState(false); // phones only: the list of pages is folded away
   useEffect(() => setMenu(false), [path]);
-  const leave = async () => { await api('POST', '/logout').catch(() => {}); window.dispatchEvent(new Event('signed-out')); };
+  const [secret, setSecret] = useState(false);
   return (
     <div className="office">
       <aside data-menu={menu}>
@@ -49,10 +60,12 @@ function Office({ me }: { me: Me }) {
         <div className="aside-foot">
           <p className="live" data-state={live}><i />{live === 'live' ? t('Live') : live === 'offline' ? t('No connection, retrying') : t('Connecting')}</p>
           <p className="who">{me.user.name}</p>
+          <button type="button" className="quiet" onClick={() => setSecret(true)}><KeyRound size={15} aria-hidden />{t('Change password')}</button>
           <div className="row"><LangButton /><button type="button" className="quiet" onClick={leave}><LogOut size={15} aria-hidden />{t('Sign out')}</button></div>
         </div>
       </aside>
       <main key={here.to}><Page me={me} /></main>
+      {secret && <ChangePassword onClose={() => setSecret(false)} />}
     </div>
   );
 }
@@ -77,15 +90,22 @@ function App() {
 
   // The till looks after itself: it must open with no internet, when nobody can be asked who is signed in.
   let view;
-  if (me === 'loading' && path === '/till') view = null;
+  if (me && typeof me === 'object' && me.paused) view = <Paused me={me} />;
+  else if (me === 'loading' && path === '/till') view = null;
   else if (path === '/till') view = me === null ? <Till me={null} signIn={<Welcome onDone={load} />} /> : <Till me={typeof me === 'string' ? null : me} />;
   else if (me === 'unreachable') view = <div className="splash"><Empty title={t('The office needs a connection.')}><p>{t('Trying again every few seconds. The till still works.')}</p><Link to="/till" className="button primary">{t('Open the till')}</Link></Empty></div>;
   else if (me === 'broken') view = <div className="splash"><Empty title={t('The app cannot reach its database.')}><p>{t('Your internet is fine. This has to be fixed on the server. Trying again every few seconds.')}</p></Empty></div>;
   else if (me === 'loading') view = <div className="splash"><Logo height={40} /></div>;
   else if (!me) view = <Welcome onDone={() => { go('/'); void load(); }} />;
   else view = <Office me={me} />;
-  return <>{view}<Toasts /></>;
+  return view;
 }
 
-createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
+/** Envision's own page and the password links work without a shop. */
+function Root() {
+  const path = usePath();
+  return <>{path === '/envision' ? <Envision /> : path === '/password' ? <ChoosePassword /> : <App />}<Toasts /></>;
+}
+
+createRoot(document.getElementById('root')!).render(<StrictMode><Root /></StrictMode>);
 if (import.meta.env.PROD && 'serviceWorker' in navigator) void navigator.serviceWorker.register('/sw.js');

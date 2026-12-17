@@ -52,7 +52,7 @@ input:disabled { background: transparent; color: var(--muted); }
 .field > label, .picker > label { font-weight: 500; font-size: .95rem; }
 .hint { font-size: .88rem; color: var(--muted); }
 .huge:not([type='checkbox']) { min-height: 60px; font: 500 1.6rem var(--head); }
-input.short { max-width: 12rem; }
+input[type='date'] { min-width: 0; } input.short { max-width: 12rem; }
 .two, .three { display: grid; gap: 1rem; grid-template-columns: repeat(2, minmax(0, 1fr)); } .three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .with-button, .with-unit { display: flex; align-items: center; gap: .4rem; } .with-button input, .with-unit input { flex: 1; min-width: 0; }
 .inline-form { display: flex; align-items: end; gap: .7rem; } .inline-form .field { flex: 1; } .inline-form .button { min-height: 46px; }
@@ -162,6 +162,13 @@ main > :not(.today) { max-width: 76rem; }
 .welcome-say { display: grid; gap: 1.3rem; } .welcome-say h1 { font-size: clamp(2.2rem, 1.3rem + 3.6vw, 4.1rem); line-height: 1.03; letter-spacing: -.035em; max-width: 13ch; } [lang='ar'] .welcome-say h1 { line-height: 1.3; } .welcome-say > p { font-size: 1.15rem; color: var(--muted); max-width: 46ch; } .samples { display: grid; gap: .6rem; margin-top: 1rem; } .samples p { font-weight: 500; }
 .sheet { display: grid; gap: 1.1rem; width: min(100%, 32rem); padding: clamp(1.4rem, 3vw, 2.2rem); border-radius: 20px; background: var(--raised); grid-template-columns: minmax(0, 1fr); } .sheet h2 { font-size: 1.55rem; }
 .types { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; } .types legend { grid-column: 1 / -1; } .types label { position: relative; cursor: pointer; } .types input { position: absolute; opacity: 0; } .types span { display: grid; align-content: start; height: 100%; padding: .65rem .85rem; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--paper); line-height: 1.3; } .types input:checked + span { border-color: var(--green); background: var(--mint-soft); box-shadow: inset 0 0 0 1px var(--green); } .types input:focus-visible + span { box-shadow: var(--ring); }
+
+/* Envision's own page ---------------------------------------------------------------------------------------------------- */
+.desk { max-width: 72rem; margin: 0 auto; } .desk > header { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 2rem; padding: 1rem clamp(1.2rem, 3.2vw, 3rem) 0; } .desk > header .tabs { flex: 1; border: 0; } .desk .page-head .lead { margin-top: .3rem; }
+.part { display: grid; gap: .8rem; padding-top: 1.1rem; border-top: 1px solid var(--line); }
+.sure { display: grid; gap: .5rem; margin-inline-end: auto; max-width: 30rem; } .plain .sure { margin: 0; max-width: 18rem; font-size: .92rem; } .modal > footer .sure .danger { margin: 0; flex: none; } .modal > footer .sure .button { flex: none; }
+.part .plain li:last-child { border-bottom: 0; } .history { max-height: 14rem; overflow-y: auto; } .history li { min-height: 0; }
+.sheet-top { display: flex; align-items: center; justify-content: space-between; }
 
 /* Till ------------------------------------------------------------------------------------------------------------------ */
 .till { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) minmax(21rem, 27rem); height: 100dvh; overflow: hidden; }

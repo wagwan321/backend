@@ -14,6 +14,14 @@ create table if not exists shops (
   created_at timestamptz not null default now()
 );
 alter table shops add column if not exists version bigint not null default 0; -- goes up with every change, so screens know when to reload
+do $$ begin
+  if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'shops' and column_name = 'sample') then
+    alter table shops add column sample boolean not null default false;  -- an invented shop for showing the app
+    if to_regclass('public.users') is not null then
+      update shops set sample = true where id in (select shop_id from users where login like 'sample-%@demo%');
+    end if;
+  end if;
+end $$;
 create table if not exists users (
   id uuid primary key default gen_random_uuid(),
   shop_id uuid not null references shops,
@@ -33,6 +41,50 @@ create table if not exists login_misses (          -- slows down password guessi
   login text primary key,
   n int not null,
   until timestamptz not null
+);
+-- Envision's own side. Shops cannot see any of this: the role "app" gets no rights on these tables.
+create table if not exists admins (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  login text not null unique,
+  pass_hash text not null,
+  active boolean not null default true
+);
+create table if not exists admin_sessions (
+  token_hash text primary key,
+  admin_id uuid not null references admins on delete cascade,
+  expires_at timestamptz not null
+);
+create table if not exists password_links (        -- lets one person choose a password, once
+  token_hash text primary key,
+  user_id uuid references users on delete cascade,
+  admin_id uuid references admins on delete cascade,
+  expires_at timestamptz not null,
+  check (num_nonnulls(user_id, admin_id) = 1)
+);
+create table if not exists clients (               -- what Envision agreed with each shop
+  shop_id uuid primary key references shops,
+  phone text not null default '',
+  price int not null default 3900,                 -- US cents a month
+  paid_until date,
+  paused boolean not null default false,
+  note text not null default ''
+);
+create table if not exists client_payments (
+  id uuid primary key default gen_random_uuid(),
+  shop_id uuid not null references shops,
+  amount int not null check (amount > 0),
+  paid_on date not null,
+  covers_until date not null,
+  admin text not null,
+  at timestamptz not null default now()
+);
+create table if not exists admin_log (
+  id bigint generated always as identity primary key,
+  admin text not null,
+  shop_id uuid references shops,
+  what text not null,
+  at timestamptz not null default now()
 );
 create table if not exists branches (
   id uuid primary key default gen_random_uuid(),
@@ -258,6 +310,12 @@ alter table shops enable row level security;
 -- Some hosts (Supabase) put a public web API in front of every table. With no policy, these stay closed to it.
 alter table sessions enable row level security;
 alter table login_misses enable row level security;
+alter table admins enable row level security;
+alter table admin_sessions enable row level security;
+alter table password_links enable row level security;
+alter table clients enable row level security;
+alter table client_payments enable row level security;
+alter table admin_log enable row level security;
 drop policy if exists own_shop on shops;
 create policy own_shop on shops to app using (id = current_setting('app.shop')::uuid);
 grant select, update on shops to app;

@@ -31,7 +31,19 @@ Vercel serves the screens from `dist` and runs `api/index.ts` for everything und
 | Setting | What it does |
 |---|---|
 | `DATABASE_URL` or `POSTGRES_URL` | The PostgreSQL server to use. Without it, the built-in database is used (not on Vercel). |
-| `ACCESS_CODE` | Nobody gets past the first screen without this code. A link ending in `/#code=THE-CODE` fills it in. |
+| `ACCESS_CODE` | Only people with this code can open a sample or make their own shop. People who already have an account just sign in. A link ending in `/#code=THE-CODE` fills it in. |
+| `ENVISION_SETUP` | Lets the first person at Envision make their account, at `/envision#setup=THE-CODE`. It stops working once somebody has. |
 | `SAMPLE_SHOPS` | `on` or `off`. Off by default online. Samples are shared by everyone and start fresh each day. |
 
 To run the tests against a PostgreSQL server, set `TEST_DATABASE_URL` to an empty database.
+
+## Envision's own page
+
+`/envision` is where Envision manages its client shops. It has its own accounts, separate from the shops.
+
+- Add a shop: the owner gets a private link to choose their own password. Links work once, within 3 days.
+- Record payments, set the price and the paid-until date, and pause or restart a shop. Nothing pauses by itself.
+- A paused shop cannot be used, but sales its tills had already saved still arrive.
+- The page shows whether a shop is being used, never what it sells or earns.
+
+Owners reset their staff's passwords in Settings. Everyone can change their own from the menu.

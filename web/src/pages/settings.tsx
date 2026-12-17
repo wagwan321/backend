@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { FEATURES, type Feature } from '../../../shared/presets.ts';
 import { api, readNumber, t, useData, type Me } from '../core.ts';
 import { Field, Modal, onSubmit, Problem, Switch, toast, useSave } from '../ui.tsx';
+import { StaffPassword } from './password.tsx';
 
 const FEATURE: Record<Feature, [string, string]> = {
   options: ['Sizes, colours and other options', 'One product with many versions'],
@@ -56,10 +57,10 @@ interface Person { id: string; name: string; login: string; role: 'owner' | 'man
 const ROLE = { owner: 'Owner', manager: 'Manager', cashier: 'Cashier' };
 function Staff({ me }: { me: Me }) {
   const { data, reload } = useData<Person[]>('/staff');
-  const [adding, setAdding] = useState(false), { busy, error, save } = useSave();
+  const [adding, setAdding] = useState(false), [secret, setSecret] = useState<Person | null>(null), { busy, error, save } = useSave();
   const toggle = (p: Person) => save(async () => { await api('POST', `/staff/${p.id}/active`, { active: !p.active }); await reload(); });
-  return <section><h2>{t('Staff')}</h2><ul className="plain">{(data ?? []).map(p => <li key={p.id} data-off={!p.active}><span><b>{p.name}</b><small>{t(ROLE[p.role])}{!p.active && `, ${t('switched off')}`}</small></span>{p.id !== me.user.id && <button type="button" className="button small" disabled={busy} onClick={() => toggle(p)}>{p.active ? t('Switch off') : t('Switch on')}</button>}</li>)}</ul>
-    <Problem text={error} /><button type="button" className="button" onClick={() => setAdding(true)}>{t('Add someone')}</button>{adding && <AddPerson onClose={() => { setAdding(false); void reload(); }} />}</section>;
+  return <section><h2>{t('Staff')}</h2><ul className="plain">{(data ?? []).map(p => <li key={p.id} data-off={!p.active}><span><b>{p.name}</b><small>{t(ROLE[p.role])}{!p.active && `, ${t('switched off')}`}</small></span>{p.id !== me.user.id && <div className="row">{p.active && p.role !== 'owner' && <button type="button" className="button small" onClick={() => setSecret(p)}>{t('New password')}</button>}<button type="button" className="button small" disabled={busy} onClick={() => toggle(p)}>{p.active ? t('Switch off') : t('Switch on')}</button></div>}</li>)}</ul>
+    <Problem text={error} /><button type="button" className="button" onClick={() => setAdding(true)}>{t('Add someone')}</button>{adding && <AddPerson onClose={() => { setAdding(false); void reload(); }} />}{secret && <StaffPassword who={secret} onClose={() => setSecret(null)} />}</section>;
 }
 
 function AddPerson({ onClose }: { onClose: () => void }) {

@@ -3,7 +3,8 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { Problem, touch, type Db, type Tx } from './db.ts';
-import { endSession, hashPassword, SESSION_DAYS, signIn, signUp, startSession, userFor, type User } from './auth.ts';
+import { changePassword, endSession, freeLogin, hashPassword, readLink, resetStaff, SESSION_DAYS, signIn, signUp, startSession, useLink, userFor, type User } from './auth.ts';
+import { adminPassword, envisionRoutes, setAdminCookie, startAdminSession } from './envision.ts';
 import { adjust, count, needBranch, receive, transfer } from './stock.ts';
 import { pay, refund, shopRules } from './sales.ts';
 import { importProducts, importInput, listProducts, productInput, saveProduct, archiveProduct } from './products.ts';
@@ -12,9 +13,11 @@ import { dashboard } from './dashboard.ts';
 import { FEATURES, SHOP_TYPES } from '../shared/presets.ts';
 import { cents, currency, id, method, name, qty, serialList, text, time } from './fields.ts';
 
-type Env = { Variables: { user: User; version: number } };
-/** `code`: when set, nobody gets past the first screen without it. For test versions on the open internet. */
-export interface AppOptions { secure?: boolean; code?: string; demo?: (type: string) => Promise<{ userId: string; shopId: string }> }
+type Env = { Variables: { user: User; version: number; paused: boolean } };
+const password = z.string().min(8, 'Use at least 8 characters.').max(200);
+/** `code`: when set, only people who have it can make a shop or open a sample. For test versions on the open internet.
+ *  `setup`: lets the first person at Envision make their account, see envision.ts. */
+export interface AppOptions { secure?: boolean; code?: string; setup?: string; demo?: (type: string) => Promise<{ userId: string; shopId: string }> }
 
 export function createApp(db: Db, opts: AppOptions = {}) {
   const app = new Hono<Env>();
@@ -55,11 +58,29 @@ export function createApp(db: Db, opts: AppOptions = {}) {
     setCookie(c, 'gate', digest(code), { httpOnly: true, sameSite: 'Lax', secure: !!opts.secure, path: '/', maxAge: 180 * 86400 });
     return c.json({ ok: true });
   });
-  app.use('/api/*', async (c, next) => (isGate(getCookie(c, 'gate')) ? next() : c.json({ error: 'Enter the access code first.' }, 401)));
+  const gated = async (c: Context, next: () => Promise<void>) => (isGate(getCookie(c, 'gate')) ? next() : c.json({ error: 'Enter the access code first.' }, 401));
 
-  app.post('/api/signup', async c => {
-    const s = z.object({ shop: name, type: z.enum(SHOP_TYPES), branch: name, name, login: text().min(3), password: z.string().min(8, 'Use at least 8 characters.').max(200), vat: z.boolean() }).parse(await c.req.json());
-    setSession(c, (await signUp(db, s)).token);
+  envisionRoutes(app, db, { secure: !!opts.secure, setup: opts.setup });
+
+  // A private link from Envision, to choose a password.
+  app.post('/api/password/check', async c => {
+    const { token } = z.object({ token: text(100) }).parse(await c.req.json());
+    const l = await db.admin(q => readLink(q, token));
+    return c.json({ name: l.name, login: l.login, shop: l.shop });
+  });
+  app.post('/api/password/set', async c => {
+    const b = z.object({ token: text(100), password }).parse(await c.req.json());
+    const { adminId } = await db.admin(q => readLink(q, b.token));
+    if (adminId) adminPassword.parse(b.password);
+    const l = await useLink(db, b.token, b.password);
+    if (l.userId) setSession(c, await db.admin(q => startSession(q, l.userId!, l.shopId!)));
+    else setAdminCookie(c, await db.admin(q => startAdminSession(q, l.adminId!)), !!opts.secure);
+    return c.json({ to: l.userId ? '/' : '/envision' });
+  });
+
+  app.post('/api/signup', gated, async c => {
+    const s = z.object({ shop: name, type: z.enum(SHOP_TYPES), branch: name, name, login: text().min(3), password, vat: z.boolean() }).parse(await c.req.json());
+    setSession(c, await signUp(db, s));
     return c.json({ ok: true });
   });
   app.post('/api/login', async c => {
@@ -67,7 +88,7 @@ export function createApp(db: Db, opts: AppOptions = {}) {
     setSession(c, await signIn(db, b.login, b.password));
     return c.json({ ok: true });
   });
-  app.post('/api/demo', async c => {
+  app.post('/api/demo', gated, async c => {
     if (!opts.demo) throw new Problem('Sample shops are switched off here.', 404);
     const { type } = z.object({ type: z.enum(SHOP_TYPES) }).parse(await c.req.json());
     const who = await opts.demo(type);
@@ -79,7 +100,9 @@ export function createApp(db: Db, opts: AppOptions = {}) {
   app.use('/api/*', async (c, next) => {
     const who = await userFor(db, getCookie(c, 'session'));
     if (!who) return c.json({ error: 'Sign in to continue.' }, 401);
-    c.set('user', who.user); c.set('version', who.version);
+    c.set('user', who.user); c.set('version', who.version); c.set('paused', who.paused);
+    // A paused shop can still hand over what its tills already sold, so nothing is lost.
+    if (who.paused && !['/api/me', '/api/changes', '/api/logout', '/api/till/sync'].includes(c.req.path)) return c.json({ error: 'This shop is paused. Contact Envision.' }, 402);
     await next();
   });
   const rank = { cashier: 0, manager: 1, owner: 2 };
@@ -95,7 +118,7 @@ export function createApp(db: Db, opts: AppOptions = {}) {
   app.post('/api/logout', async c => { await endSession(db, getCookie(c, 'session')!); deleteCookie(c, 'session', { path: '/' }); return c.json({ ok: true }); });
   app.get('/api/me', async c => c.json(await inShop(c, async (q, user) => {
     const [shop] = await q('select id, name, type, features, rate, lbp_step as "lbpStep", vat_bps as "vatBps", discount_alert_bps as "discountAlertBps" from shops');
-    return { user, version: c.var.version, shop, branches: await q('select id, name from branches order by created_at, name') };
+    return { user, version: c.var.version, paused: c.var.paused, shop, branches: await q('select id, name from branches order by created_at, name') };
   })));
 
   // Open screens ask this every couple of seconds and reload when the number moves.
@@ -258,10 +281,20 @@ export function createApp(db: Db, opts: AppOptions = {}) {
   app.get('/api/staff', async c => { need(c, 'owner'); return c.json(await inShop(c, q => q('select id, name, login, role, active from users order by active desc, name'))); });
   app.post('/api/staff', async c => {
     need(c, 'owner');
-    const s = z.object({ name, login: text().min(3).transform(l => l.toLowerCase()), password: z.string().min(8, 'Use at least 8 characters.').max(200), role: z.enum(['manager', 'cashier']) }).parse(await c.req.json());
+    const s = z.object({ name, login: text().min(3).transform(l => l.toLowerCase()), password, role: z.enum(['manager', 'cashier']) }).parse(await c.req.json());
     const hash = await hashPassword(s.password);
-    if ((await db.admin(q => q('select 1 from users where login = $1', [s.login]))).length) throw new Problem('That username is already used. Choose another.', 409);
+    await db.admin(q => freeLogin(q, s.login));
     await inShop(c, q => q('insert into users (name, login, pass_hash, role) values ($1,$2,$3,$4)', [s.name, s.login, hash, s.role]));
+    return c.json({ ok: true });
+  });
+  app.post('/api/staff/:id/password', async c => {
+    need(c, 'owner');
+    await resetStaff(db, c.var.user, param(c, 'id'), z.object({ password }).parse(await c.req.json()).password);
+    return c.json({ ok: true });
+  });
+  app.post('/api/password', async c => {
+    const b = z.object({ current: z.string().max(200), password }).parse(await c.req.json());
+    await changePassword(db, c.var.user, getCookie(c, 'session')!, b.current, b.password);
     return c.json({ ok: true });
   });
   app.post('/api/staff/:id/active', async c => {

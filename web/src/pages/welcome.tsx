@@ -6,18 +6,18 @@ import { Field, Logo, onSubmit, Problem, Switch, useSave } from '../ui.tsx';
 
 export function Welcome({ onDone }: { onDone: () => void }) {
   const [mode, setMode] = useState<'in' | 'new'>('in');
-  const [demo, setDemo] = useState(false), [locked, setLocked] = useState(false), [code, setCode] = useState('');
+  const [demo, setDemo] = useState(false), [locked, setLocked] = useState(false), [asking, setAsking] = useState(false), [code, setCode] = useState('');
   const { busy, error, setError, save } = useSave();
   const [f, setF] = useState({ shop: '', type: 'clothing' as ShopType, branch: '', name: '', login: '', password: '', vat: false });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
-  const enter = (c: string) => save(async () => { await api('POST', '/enter', { code: c }); setLocked(false); });
+  const enter = (c: string) => save(async () => { await api('POST', '/enter', { code: c }); setLocked(false); setAsking(false); });
   useEffect(() => {
     api('GET', '/hello').then(r => {
       setDemo(r.demo); setLocked(r.locked);
       // A link ending in #code=... carries the access code with it.
       const given = new URLSearchParams(location.hash.slice(1)).get('code');
       if (given) history.replaceState(null, '', location.pathname);
-      if (given && r.locked) { setCode(given); void enter(given); }
+      if (given && r.locked) { setAsking(true); setCode(given); void enter(given); }
     }).catch(() => {});
   }, []);
   const send = () => save(async () => {
@@ -39,11 +39,12 @@ export function Welcome({ onDone }: { onDone: () => void }) {
             <div className="row">{(['electronics', 'clothing', 'minimarket'] as const).map(x => <button type="button" key={x} className="button" disabled={busy} onClick={() => sample(x)}>{t(PRESETS[x].label)}</button>)}</div>
           </div>}
         </section>
-        {locked ? <form className="sheet" onSubmit={onSubmit(() => enter(code))}>
+        {asking ? <form className="sheet" onSubmit={onSubmit(() => enter(code))}>
           <h2>{t('This test version is private')}</h2>
           <Field label={t('Access code')} hint={t('It came with the link you were sent.')}>{id => <input id={id} required autoComplete="off" autoCapitalize="none" spellCheck={false} value={code} onChange={e => setCode(e.target.value)} />}</Field>
           <Problem text={error} />
           <button className="button primary big" disabled={busy}>{t('Continue')}</button>
+          <button type="button" className="quiet center" onClick={() => { setAsking(false); setError(null); }}>{t('Already have a shop? Sign in')}</button>
         </form> : <form className="sheet" onSubmit={onSubmit(send)}>
           <h2>{mode === 'in' ? t('Sign in') : t('Set up your shop')}</h2>
           {mode === 'new' && <>
@@ -61,7 +62,8 @@ export function Welcome({ onDone }: { onDone: () => void }) {
           <Field label={t('Password')} hint={mode === 'new' ? t('At least 8 characters.') : undefined}>{id => <input id={id} required type="password" minLength={mode === 'new' ? 8 : 1} autoComplete={mode === 'in' ? 'current-password' : 'new-password'} value={f.password} onChange={set('password')} />}</Field>
           <Problem text={error} />
           <button className="button primary big" disabled={busy}>{mode === 'in' ? t('Sign in') : t('Create my shop')}</button>
-          <button type="button" className="quiet center" onClick={() => { setMode(mode === 'in' ? 'new' : 'in'); setError(null); }}>{mode === 'in' ? t('New here? Set up your shop') : t('Already have a shop? Sign in')}</button>
+          {mode === 'in' && <p className="hint">{t('Forgot your password? Ask the shop owner for a new one. Owners can ask Envision.')}</p>}
+          {locked ? <button type="button" className="quiet center" onClick={() => { setAsking(true); setError(null); }}>{t('I have an access code')}</button> : <button type="button" className="quiet center" onClick={() => { setMode(mode === 'in' ? 'new' : 'in'); setError(null); }}>{mode === 'in' ? t('New here? Set up your shop') : t('Already have a shop? Sign in')}</button>}
         </form>}
       </div>
     </div>
